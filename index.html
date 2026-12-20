@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Study notes</title>
+<style>
+:root { --bg: #f4f5f8; --surface: #ffffff; --ink: #161a22; --muted: #586172; --line: #d9dde6; --accent: #1f46c2; --on-accent: #ffffff; --err: #b3261e; color-scheme: light; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #11141a; --surface: #181c24; --ink: #e5e8ef; --muted: #9aa3b3; --line: #2a303c; --accent: #93abff; --on-accent: #11141a; --err: #f08585; color-scheme: dark; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; }
+body { background: var(--bg); color: var(--ink); font-family: 'IBM Plex Sans', 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif; display: flex; align-items: center; justify-content: center; min-height: 100vh; min-height: 100dvh; padding: 24px 16px; }
+.card { width: 100%; max-width: 380px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 28px 22px 22px; }
+h1 { font-size: 22px; line-height: 1.25; margin: 0 0 6px; }
+p { margin: 0 0 20px; color: var(--muted); font-size: 15px; line-height: 1.45; }
+label { display: block; font-size: 14px; font-weight: 600; margin-bottom: 6px; }
+input { display: block; width: 100%; min-height: 50px; padding: 12px 14px; font: inherit; font-size: 18px; letter-spacing: 0.08em; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+input:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: var(--accent); }
+button { display: block; width: 100%; min-height: 50px; margin-top: 14px; font: inherit; font-size: 17px; font-weight: 600; color: var(--on-accent); background: var(--accent); border: 0; border-radius: 8px; cursor: pointer; }
+button:disabled { opacity: 0.65; cursor: progress; }
+button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.msg { min-height: 22px; margin: 12px 0 0; font-size: 15px; color: var(--err); }
+.msg.info { color: var(--muted); }
+html.auto .card { visibility: hidden; }
+</style>
+<script>(function () { try { if (localStorage.getItem('sn.k1')) document.documentElement.className = 'auto'; } catch (e) {} })();</script>
+</head>
+<body>
+<main class="card">
+  <h1>Study notes</h1>
+  <p>Enter the passphrase to open the notes. This device stays unlocked until you lock it.</p>
+  <form id="f" novalidate>
+    <label for="pw">Passphrase</label>
+    <input id="pw" name="pw" type="password" inputmode="numeric" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" required>
+    <button id="go" type="submit">Unlock</button>
+    <div class="msg" id="msg" role="status" aria-live="polite"></div>
+  </form>
+</main>
+<script>
+(function () {
+  'use strict';
+  /* Everything here is in one function so nothing leaks into the global scope that the
+     opened page reuses. Only window.__loadText and window.__lockDevice are handed over. */
+  var SALT = '79dea10377e9752eb5e0af786be03929', ITER = 600000, STORE = 'sn.k1';
+  var form = document.getElementById('f'), pw = document.getElementById('pw');
+  var go = document.getElementById('go'), msg = document.getElementById('msg');
+  var cs = window.crypto && window.crypto.subtle;
+
+  function hexBytes(h) { var u = new Uint8Array(h.length / 2); for (var i = 0; i < u.length; i++) u[i] = parseInt(h.substr(i * 2, 2), 16); return u; }
+  function toB64(u) { var s = ''; for (var i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s); }
+  function fromB64(s) { var b = atob(s), u = new Uint8Array(b.length); for (var i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
+  function forget() { try { localStorage.removeItem(STORE); } catch (e) {} }
+  function say(text, info) { msg.textContent = text; msg.className = info ? 'msg info' : 'msg'; }
+
+  function getBin(url) {
+    return fetch(url, { cache: 'no-cache' }).then(function (r) {
+      if (!r.ok) { var e = new Error('HTTP ' + r.status); e.net = true; throw e; }
+      return r.arrayBuffer();
+    }, function (err) { err.net = true; throw err; });
+  }
+  var appReq = null;
+  function app() {
+    if (!appReq) { appReq = getBin('app.bin'); appReq.catch(function () { appReq = null; }); }
+    return appReq;
+  }
+  app();
+
+  function aesKey(raw) { return cs.importKey('raw', raw, { name: 'AES-GCM' }, false, ['decrypt']); }
+  function derive(pass) {
+    return cs.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveBits'])
+      .then(function (k) { return cs.deriveBits({ name: 'PBKDF2', salt: hexBytes(SALT), iterations: ITER, hash: 'SHA-256' }, k, 256); })
+      .then(function (bits) { return new Uint8Array(bits); });
+  }
+  function open(key, buf) {
+    var u = new Uint8Array(buf);
+    return cs.decrypt({ name: 'AES-GCM', iv: u.subarray(0, 12) }, key, u.subarray(12));
+  }
+  function text(buf) { return new TextDecoder().decode(buf); }
+
+  function handOver(key, plain) {
+    window.__loadText = function (path) {
+      var m = /^chapters\/(\d{2})\.html$/.exec(path);
+      var url = m ? 'c/' + m[1] + '.bin' : path === 'search.json' ? 's.bin' : null;
+      if (!url) return Promise.reject(new Error('not available: ' + path));
+      return getBin(url).then(function (b) { return open(key, b); }).then(text);
+    };
+    window.__lockDevice = function () { forget(); location.reload(); };
+    document.open();
+    document.write(text(plain));
+    document.close();
+  }
+
+  function showLock(note, info) {
+    document.documentElement.className = '';
+    go.disabled = false;
+    if (note) say(note, info);
+    try { pw.focus(); } catch (e) {}
+  }
+
+  if (!cs) {
+    showLock('This page has to be opened over https.');
+    go.disabled = true;
+    return;
+  }
+
+  var stored = null;
+  try { stored = localStorage.getItem(STORE); } catch (e) {}
+  if (stored) {
+    var k;
+    Promise.resolve().then(function () { return aesKey(fromB64(stored)); })
+      .then(function (key) { k = key; return app(); })
+      .then(function (buf) { return open(k, buf); })
+      .then(function (plain) { handOver(k, plain); })
+      .catch(function (err) {
+        if (err && err.net) { showLock('Could not load. Check your connection and try again.'); return; }
+        forget();
+        showLock();
+      });
+  } else {
+    showLock();
+  }
+
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    if (!pw.value) { say('Enter the passphrase.'); return; }
+    go.disabled = true;
+    say('Unlocking…', true);
+    var raw, key;
+    derive(pw.value)
+      .then(function (r) { raw = r; return aesKey(raw); })
+      .then(function (kk) { key = kk; return app(); })
+      .then(function (buf) { return open(key, buf); })
+      .then(function (plain) {
+        try { localStorage.setItem(STORE, toB64(raw)); } catch (err) {}
+        handOver(key, plain);
+      })
+      .catch(function (err) {
+        go.disabled = false;
+        if (err && err.net) say('Could not load. Check your connection and try again.');
+        else { say('Wrong passphrase.'); pw.select(); }
+      });
+  });
+})();
+</script>
+</body>
+</html>
